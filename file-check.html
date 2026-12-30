@@ -23,6 +23,8 @@ label{display:block;margin:12px 0}
 #tabs button{border-left-width:8px;text-align:left}
 #tabs button[aria-pressed=true]{outline:3px solid var(--act)}
 .missing{border-left-color:var(--miss)!important}.incomplete,.empty{border-left-color:var(--part)!important}.copied{border-left-color:var(--ok)!important}
+#acts{display:grid;gap:8px;margin-bottom:12px}[hidden]{display:none!important}#stop{width:100%;margin-bottom:12px}
+.differs{border-left-color:var(--miss)!important}.verified{border-left-color:var(--act)!important}
 ul{list-style:none;padding:0}
 li{background:var(--card);border-bottom:1px solid var(--line);padding:10px 12px;overflow-wrap:anywhere}
 li small{display:block;color:var(--mute)}
@@ -31,19 +33,26 @@ li small{display:block;color:var(--mute)}
 <body>
 <main>
 <h1>Phone and USB file check</h1>
-<p>This test only reads. It does not copy, change or delete any file.</p>
+<p>Compare, copy, then verify. Only verified files can be deleted from the phone.</p>
 <button class="side" id="pickA"><b>Choose phone folder</b><span>Not chosen</span></button>
 <button class="side" id="pickB"><b>Choose USB or SD folder</b><span>Not chosen</span></button>
 <label><input type="checkbox" id="any"> Find files by name in any subfolder of the USB/SD folder</label>
 <button id="go" disabled>Compare folders</button>
 <p id="msg" role="status"></p>
+<div id="acts" hidden>
+<button id="copy">Copy missing and incomplete</button>
+<button id="verify">Verify copies</button>
+<button id="replace">Replace different copies</button>
+<button id="del">Delete verified from phone</button>
+</div>
+<button id="stop" hidden>Stop after this file</button>
 <div id="tabs"></div>
 <ul id="list"></ul>
 </main>
 <script>
 const $=id=>document.getElementById(id);
 let A,B,results=[],view='missing',shown=200;
-const names={missing:'Missing',incomplete:'Incomplete',empty:'Empty on phone',copied:'Copied (same size)'};
+const names={missing:'Missing',incomplete:'Incomplete',differs:'Different on USB/SD',empty:'Empty on phone',copied:'Copied (same size)',verified:'Verified'};
 const size=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':n<1073741824?(n/1048576).toFixed(1)+' MB':(n/1073741824).toFixed(2)+' GB';
 
 async function pick(which,btn){
@@ -52,7 +61,7 @@ async function pick(which,btn){
     which==='A'?A=h:B=h;
     btn.querySelector('span').textContent=h.name;
     $('go').disabled=!(A&&B);
-    results=[];$('tabs').innerHTML=$('list').innerHTML='';$('msg').textContent='';
+    results=[];$('acts').hidden=true;$('tabs').innerHTML=$('list').innerHTML='';$('msg').textContent='';
   }catch(e){ if(e.name!=='AbortError')$('msg').textContent='Could not open that folder: '+e.message; }
 }
 $('pickA').onclick=e=>pick('A',e.currentTarget);
@@ -66,7 +75,7 @@ async function scan(dir,path,out,errors,label){
       if(h.kind==='directory')await scan(h,p+'/',out,errors,label);
       else{
         try{
-          out.push({path:p,name,size:(await h.getFile()).size});
+          out.push({path:p,name,h,dir,size:(await h.getFile()).size});
           if(out.length%50===0)$('msg').textContent=`Reading ${label}: ${out.length} files`;
         }catch(e){errors.push(label+': '+p)}
       }
@@ -75,7 +84,8 @@ async function scan(dir,path,out,errors,label){
 }
 
 $('go').onclick=async()=>{
-  $('go').disabled=true;$('tabs').innerHTML=$('list').innerHTML='';
+  if(await A.isSameEntry(B)||await A.resolve(B)||await B.resolve(A)){$('msg').textContent='Choose two separate folders. One cannot be the same as, or inside, the other.';return}
+  $('acts').hidden=true;$('go').disabled=true;$('tabs').innerHTML=$('list').innerHTML='';
   const a=[],b=[],errors=[];
   await scan(A,'',a,errors,'phone');
   await scan(B,'',b,errors,'USB/SD');
@@ -85,12 +95,12 @@ $('go').onclick=async()=>{
     const m=map.get(key(f))||[];
     let status=!m.length?'missing':m.some(x=>x.size===f.size)?'copied':'incomplete';
     if(f.size===0)status='empty';
-    return{...f,status,other:m.map(x=>size(x.size)).join(', ')};
+    return{...f,status,same:m.filter(x=>x.size===f.size).map(x=>x.h),other:m.map(x=>size(x.size)).join(', ')};
   });
   $('msg').textContent=`Phone: ${a.length} files. USB/SD: ${b.length} files.`+
     (errors.length?`\nWarning: ${errors.length} items could not be read, so these results are incomplete. Reconnect the drive, choose the folders again and compare. First one: ${errors[0]}`:'');
   view=['incomplete','missing','empty','copied'].find(s=>results.some(r=>r.status===s))||'missing';
-  shown=200;render();$('go').disabled=false;
+  shown=200;render();$('go').disabled=false;$('acts').hidden=false;
 };
 
 function render(){
@@ -108,6 +118,88 @@ function render(){
   for(const f of r.slice(0,shown))add(f.path,'Phone: '+size(f.size)+(f.other?'. USB/SD: '+f.other:''));
   if(r.length>shown){const li=add('',''),m=document.createElement('button');m.textContent=`Show more (${r.length-shown} left)`;m.onclick=()=>{shown+=200;render()};li.append(m)}
 }
+
+let stop=false;
+$('stop').onclick=()=>{stop=true};
+
+async function same(x,y){
+  const a=await x.getFile(),b=await y.getFile();
+  if(a.size!==b.size)return false;
+  return prefix(a,b);
+}
+// true when every byte of "part" matches the start of "full"
+async function prefix(full,part){
+  for(let i=0;i<part.size;i+=4194304){
+    const end=Math.min(i+4194304,part.size);
+    const x=new Uint8Array(await full.slice(i,end).arrayBuffer()),y=new Uint8Array(await part.slice(i,end).arrayBuffer());
+    if(x.length!==y.length||x.some((v,j)=>v!==y[j]))return false;
+  }
+  return true;
+}
+async function copyFile(f,force){
+  const parts=f.path.split('/'),name=parts.pop();
+  let d=B;
+  for(const p of parts)d=await d.getDirectoryHandle(p,{create:true});
+  const src=await f.h.getFile();
+  let old=null;
+  try{old=await(await d.getFileHandle(name)).getFile()}catch(e){if(e.name!=='NotFoundError')throw e}
+  // never overwrite a file that is not a partial copy of this one, unless asked
+  if(old&&!force&&!(old.size<src.size&&await prefix(src,old))){f.status='differs';return}
+  const h=await d.getFileHandle(name,{create:true});
+  await src.stream().pipeTo(await h.createWritable());
+  if((await h.getFile()).size!==src.size){f.status='incomplete';throw new Error('size does not match after copying')}
+  f.same=[h];f.status='copied';
+}
+async function verifyFile(f){
+  for(const h of f.same)if(await same(f.h,h)){f.status='verified';f.good=h;return true}
+  f.status='differs';return false;
+}
+async function addLog(lines){
+  const h=await B.getFileHandle('file-check-log.txt',{create:true});
+  const at=(await h.getFile()).size,w=await h.createWritable({keepExistingData:true});
+  await w.write({type:'write',position:at,data:lines.join('\n')+'\n'});
+  await w.close();
+}
+async function run(label,list,job){
+  if(!list.length){$('msg').textContent=label+': no files to process.';return}
+  const all=['go','pickA','pickB','copy','verify','replace','del','any'];
+  all.forEach(i=>$(i).disabled=true);
+  stop=false;$('stop').hidden=false;
+  let lock,done=0,fails=0,row=0,first='';const log=[];
+  try{lock=await navigator.wakeLock.request('screen')}catch(e){}
+  for(const f of list){
+    if(stop||row>=3)break;
+    $('msg').textContent=`${label} ${done+fails+1} of ${list.length}: ${f.path} (${size(f.size)})`;
+    try{await job(f);done++;row=0;log.push([new Date().toISOString(),f.status,f.size,f.path].join('\t'))}
+    catch(e){fails++;row++;first=first||f.path+': '+e.message}
+  }
+  let note='';
+  if(log.length)try{await addLog(log)}catch(e){note='\nThe log could not be saved on the USB/SD: '+e.message}
+  if(lock)lock.release();
+  $('stop').hidden=true;all.forEach(i=>$(i).disabled=false);
+  $('msg').textContent=`${label} finished. Processed: ${done}. Failed: ${fails}. Not reached: ${list.length-done-fails}.`+
+    (first?`\nFirst error: ${first}\nIf the drive disconnected, reconnect it, choose the folders again and compare.`:'')+note;
+  render();
+}
+const by=(...s)=>results.filter(f=>s.includes(f.status));
+$('copy').onclick=()=>run('Copying',by('missing','incomplete'),f=>copyFile(f,false));
+$('verify').onclick=()=>run('Verifying',by('copied'),verifyFile);
+$('replace').onclick=()=>{
+  const l=by('differs');
+  if(!l.length||confirm(`Overwrite ${l.length} files on the USB/SD with the phone versions? The USB/SD versions will be lost.`))run('Replacing',l,f=>copyFile(f,true));
+};
+$('del').onclick=async()=>{
+  const l=by('verified');
+  if(l.length){
+    if(await A.requestPermission({mode:'readwrite'})!=='granted'){$('msg').textContent='Permission to delete was not given.';return}
+    if(!confirm(`Permanently delete ${l.length} verified files from the phone folder?`))return;
+  }
+  run('Deleting',l,async f=>{
+    // check the copy once more right before deleting
+    if(await f.good.isSameEntry(f.h)||!await same(f.h,f.good)){f.status='differs';throw new Error('copy no longer matches, not deleted')}
+    await f.dir.removeEntry(f.name);f.status='deleted';
+  });
+};
 
 if(!window.showDirectoryPicker){
   $('msg').textContent='This browser cannot open folders. Use an up-to-date Chrome, and open the page from an https address.';
