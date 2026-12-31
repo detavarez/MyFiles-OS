@@ -33,6 +33,7 @@ li small{display:block;color:var(--mute)}
 <body>
 <main>
 <h1>Phone and USB file check</h1>
+<p>Version 3</p>
 <p>Compare, copy, then verify. Only verified files can be deleted from the phone.</p>
 <button class="side" id="pickA"><b>Choose phone folder</b><span>Not chosen</span></button>
 <button class="side" id="pickB"><b>Choose USB or SD folder</b><span>Not chosen</span></button>
@@ -168,6 +169,7 @@ async function run(label,list,job){
   const all=['go','pickA','pickB','copy','verify','replace','del','any'];
   all.forEach(i=>$(i).disabled=true);
   stop=false;$('stop').hidden=false;
+  const access=await B.queryPermission({mode:'readwrite'});
   let lock,done=0,fails=0,row=0,first='';const log=[];
   try{lock=await navigator.wakeLock.request('screen')}catch(e){}
   for(const f of list){
@@ -181,7 +183,7 @@ async function run(label,list,job){
   if(lock)lock.release();
   $('stop').hidden=true;all.forEach(i=>$(i).disabled=false);
   $('msg').textContent=`${label} finished. Processed: ${done}. Failed: ${fails}. Not reached: ${list.length-done-fails}.`+
-    (first?`\nFirst error: ${first}\nIf the drive disconnected, reconnect it, choose the folders again and compare.`:'')+note;
+    (first?`\nFirst error: ${first}\nVersion 3. Destination: ${B.name}. Write access: ${access}.\nIf the drive disconnected, reconnect it, choose the folders again and compare.`:'')+note;
   render();
 }
 const by=(...s)=>results.filter(f=>s.includes(f.status));
