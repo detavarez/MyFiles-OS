@@ -41,6 +41,7 @@ li small{display:block;color:var(--mute)}
 <label><input type="checkbox" id="any"> Find files by name in any subfolder of the USB/SD folder</label>
 <label><input type="checkbox" id="month"> Sort copies into month folders, using the date in the file name</label>
 <button id="go" disabled>Compare folders</button>
+<button id="dups" disabled style="width:100%;margin-top:8px">Find duplicates</button>
 <p id="msg" role="status"></p><p id="pct"></p>
 <div id="acts" hidden>
 <button id="copy">Copy and verify</button>
@@ -68,7 +69,7 @@ async function pick(which,btn){
     const h=await showDirectoryPicker({mode:which==='B'?'readwrite':'read'});
     which==='A'?A=h:B=h;
     btn.querySelector('span').textContent=h.name;
-    $('go').disabled=!(A&&B);
+    $('go').disabled=$('dups').disabled=!(A&&B);
     results=[];$('acts').hidden=true;$('tabs').innerHTML=$('list').innerHTML='';$('msg').textContent='';
   }catch(e){ if(e.name!=='AbortError')$('msg').textContent='Could not open that folder: '+e.message; }
 }
@@ -92,6 +93,7 @@ async function scan(dir,path,out,errors,label){
 }
 
 $('go').onclick=async()=>{
+  $('dups').disabled=true;
   if(await A.isSameEntry(B)||await A.resolve(B)||await B.resolve(A)){$('msg').textContent='Choose two separate folders. One cannot be the same as, or inside, the other.';return}
   $('acts').hidden=true;$('go').disabled=true;$('tabs').innerHTML=$('list').innerHTML='';
   const a=[],b=[],errors=[];
@@ -109,7 +111,7 @@ $('go').onclick=async()=>{
   $('msg').textContent=`Phone: ${a.length} files. USB/SD: ${b.length} files.`+
     (errors.length?`\nWarning: ${errors.length} items could not be read, so these results are incomplete. Reconnect the drive, choose the folders again and compare. First one: ${errors[0]}`:'');
   view=['incomplete','missing','empty','copied'].find(s=>results.some(r=>r.status===s))||'missing';
-  shown=200;render();$('go').disabled=false;$('acts').hidden=false;
+  shown=200;render();$('go').disabled=false;$('acts').hidden=false;$('dups').disabled=false;
 };
 
 function picked(){$('picked').textContent=sel.size?` ${sel.size} selected. Buttons act only on these.`:'';$('clear').hidden=!sel.size}
@@ -191,7 +193,7 @@ async function run(label,list,job){
   try{
     if(await B.requestPermission({mode:'readwrite'})!=='granted')throw new Error('not granted')
   }catch(e){$('msg').textContent='Write access to the USB/SD folder is needed. Choose that folder again and allow changes.';return}
-  const all=['go','pickA','pickB','copy','verify','replace','del','any','month','sort','clear'];
+  const all=['dups','go','pickA','pickB','copy','verify','replace','del','any','month','sort','clear'];
   all.forEach(i=>$(i).disabled=true);
   stop=false;$('stop').hidden=false;
   const access=await B.queryPermission({mode:'readwrite'});
@@ -236,6 +238,51 @@ $('del').onclick=async()=>{
     if(await f.good.isSameEntry(f.h)||!await same(f.h,f.good)){f.status='differs';throw new Error('copy no longer matches, not deleted')}
     await f.dir.removeEntry(f.name);f.status='deleted';
   });
+};
+
+// reports files with identical contents, whatever their names; never changes anything
+$('dups').onclick=async()=>{
+  if(await A.isSameEntry(B)||await A.resolve(B)||await B.resolve(A)){$('msg').textContent='Choose two separate folders.';return}
+  const all=['dups','go','pickA','pickB','any','month','sort'];
+  all.forEach(i=>$(i).disabled=true);
+  results=[];sel.clear();picked();$('acts').hidden=true;$('tabs').innerHTML=$('list').innerHTML='';
+  stop=false;$('stop').hidden=false;
+  const a=[],b=[],errors=[],bySize=new Map(),found=[];
+  await scan(A,'',a,errors,'phone');await scan(B,'',b,errors,'USB/SD');
+  for(const [side,l] of [['Phone',a],['USB/SD',b]])for(const f of l){
+    if(!f.size||f.path==='file-check-log.txt')continue;
+    if(!bySize.has(f.size))bySize.set(f.size,[]);
+    bySize.get(f.size).push({...f,side});
+  }
+  const todo=[...bySize.values()].filter(g=>g.length>1);
+  let n=0;
+  for(const g of todo){
+    if(stop)break;
+    $('msg').textContent=`Comparing contents: set ${++n} of ${todo.length}`;
+    const same_=[];
+    for(const f of g){
+      if(stop)break;
+      try{
+        let hit;
+        for(const c of same_)if(await same(c[0].h,f.h)){hit=c;break}
+        hit?hit.push(f):same_.push([f]);
+      }catch(e){errors.push(f.side+': '+f.path)}
+    }
+    found.push(...same_.filter(c=>c.length>1));
+  }
+  progress(0,0);
+  // repeats inside one folder first, then ordinary phone + USB/SD pairs
+  const repeats=c=>c.length-new Set(c.map(f=>f.side)).size;
+  found.sort((x,y)=>repeats(y)-repeats(x)||y[0].size-x[0].size);
+  for(const c of found){
+    const li=document.createElement('li'),t=document.createElement('b');
+    t.textContent=`${c.length} identical files, ${size(c[0].size)} each`+(repeats(c)?'':' (one in each folder)');
+    li.append(t);
+    for(const f of c){const s=document.createElement('small');s.textContent=f.side+': '+f.path;li.append(s)}
+    $('list').append(li);
+  }
+  $('msg').textContent=`${stop?'Stopped early. ':''}Duplicate sets: ${found.length}. With repeats inside one folder: ${found.filter(repeats).length}. Nothing was changed.`+(errors.length?`\nWarning: ${errors.length} items could not be read. First one: ${errors[0]}`:'');
+  $('stop').hidden=true;all.forEach(i=>$(i).disabled=false);
 };
 
 if(!window.showDirectoryPicker){
