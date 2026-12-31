@@ -57,7 +57,7 @@ const size=n=>n<1024?n+' B':n<1048576?(n/1024).toFixed(1)+' KB':n<1073741824?(n/
 
 async function pick(which,btn){
   try{
-    const h=await showDirectoryPicker({mode:'read'});
+    const h=await showDirectoryPicker({mode:which==='B'?'readwrite':'read'});
     which==='A'?A=h:B=h;
     btn.querySelector('span').textContent=h.name;
     $('go').disabled=!(A&&B);
@@ -162,6 +162,9 @@ async function addLog(lines){
 }
 async function run(label,list,job){
   if(!list.length){$('msg').textContent=label+': no files to process.';return}
+  try{
+    if(await B.requestPermission({mode:'readwrite'})!=='granted')throw new Error('not granted')
+  }catch(e){$('msg').textContent='Write access to the USB/SD folder is needed. Choose that folder again and allow changes.';return}
   const all=['go','pickA','pickB','copy','verify','replace','del','any'];
   all.forEach(i=>$(i).disabled=true);
   stop=false;$('stop').hidden=false;
@@ -171,7 +174,7 @@ async function run(label,list,job){
     if(stop||row>=3)break;
     $('msg').textContent=`${label} ${done+fails+1} of ${list.length}: ${f.path} (${size(f.size)})`;
     try{await job(f);done++;row=0;log.push([new Date().toISOString(),f.status,f.size,f.path].join('\t'))}
-    catch(e){fails++;row++;first=first||f.path+': '+e.message}
+    catch(e){fails++;row++;first=first||f.path+': '+(e.name==='QuotaExceededError'?'not enough free space':e.message)}
   }
   let note='';
   if(log.length)try{await addLog(log)}catch(e){note='\nThe log could not be saved on the USB/SD: '+e.message}
